@@ -7,7 +7,7 @@ name = "starfleet-command"
 version = "0.1.0"
 description = "An interactive Star Trek-inspired command simulation."
 readme = "README.md"
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.15,<3.16"
 dependencies = []
 
 [project.optional-dependencies]
@@ -32,7 +32,7 @@ addopts = "-ra"
 
 [tool.ruff]
 line-length = 100
-target-version = "py314"
+target-version = "py315"
 
 [tool.ruff.lint]
 select = [

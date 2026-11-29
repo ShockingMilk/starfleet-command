@@ -43,9 +43,24 @@ class StorageVolume:
 
 
 @dataclass(frozen=True)
+class SoftwareDetection:
+    """Information about a detected software component."""
+
+    component_id: str
+    display_name: str
+    status: str
+    version: str | None
+    executable_path: str | None
+    install_location: str | None
+    detection_source: str
+    details: str | None = None
+
+
+@dataclass(frozen=True)
 class EnvironmentReport:
     """Combined system environment discovery results."""
 
     system: SystemInfo
     memory: MemoryInfo
     storage_volumes: tuple[StorageVolume, ...]
+    software: tuple[SoftwareDetection, ...] = ()

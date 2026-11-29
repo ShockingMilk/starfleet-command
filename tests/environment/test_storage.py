@@ -1,16 +1,19 @@
 """Tests for storage discovery."""
 
 from collections import namedtuple
+from pathlib import Path
 
 from starfleet.environment.discovery import storage
 from starfleet.environment.discovery.models import StorageVolume
 
 
 def test_candidate_mount_points_are_discovered(monkeypatch) -> None:
+    test_mount = str(Path("/test"))
+
     monkeypatch.setattr(
         storage,
         "_candidate_mount_points",
-        lambda: ["/test"],
+        lambda: [test_mount],
     )
 
     monkeypatch.setattr(
@@ -38,8 +41,8 @@ def test_candidate_mount_points_are_discovered(monkeypatch) -> None:
 
     assert len(volumes) == 1
     assert volumes[0] == StorageVolume(
-        name="/test",
-        mount_point="/test",
+        name=test_mount,
+        mount_point=test_mount,
         total_bytes=1000,
         used_bytes=400,
         free_bytes=600,

@@ -1,7 +1,12 @@
 """Tests for the environment discovery service."""
 
 from starfleet.environment.discovery import service
-from starfleet.environment.discovery.models import EnvironmentReport, MemoryInfo, StorageVolume, SystemInfo
+from starfleet.environment.discovery.models import (
+    EnvironmentReport,
+    MemoryInfo,
+    StorageVolume,
+    SystemInfo,
+)
 
 
 def test_discover_environment_combines_results(monkeypatch) -> None:
@@ -10,7 +15,7 @@ def test_discover_environment_combines_results(monkeypatch) -> None:
         operating_system_version="Test",
         architecture="64bit",
         machine="TestMachine",
-        python_version="3.14",
+        python_version="3.15",
     )
 
     expected_memory = MemoryInfo(
@@ -46,10 +51,17 @@ def test_discover_environment_combines_results(monkeypatch) -> None:
         lambda: expected_storage,
     )
 
+    monkeypatch.setattr(
+        service,
+        "detect_installed_software",
+        lambda: (),
+    )
+
     report = service.discover_environment()
 
     assert report == EnvironmentReport(
         system=expected_system,
         memory=expected_memory,
         storage_volumes=expected_storage,
+        software=(),
     )

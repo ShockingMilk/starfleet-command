@@ -2,8 +2,8 @@
 
 import ctypes
 import os
-from pathlib import Path
 import shutil
+from pathlib import Path
 
 from starfleet.environment.discovery.models import StorageVolume
 
@@ -30,11 +30,7 @@ def _windows_mount_points() -> list[str]:
     if not drive_mask:
         return []
 
-    return [
-        f"{chr(65 + index)}:\\"
-        for index in range(26)
-        if drive_mask & (1 << index)
-    ]
+    return [f"{chr(65 + index)}:\\" for index in range(26) if drive_mask & (1 << index)]
 
 
 def _posix_mount_points() -> list[str]:
@@ -53,10 +49,7 @@ def _posix_mount_points() -> list[str]:
                     continue
 
                 mount_point = (
-                    fields[1]
-                    .replace("\\040", " ")
-                    .replace("\\011", "\t")
-                    .replace("\\134", "\\")
+                    fields[1].replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
                 )
                 filesystem = fields[2]
 
@@ -121,7 +114,7 @@ def discover_storage_volumes() -> tuple[StorageVolume, ...]:
 
             discovered_devices.add(device_id)
 
-        except (OSError, PermissionError):
+        except OSError, PermissionError:
             continue
 
     return tuple(volumes)

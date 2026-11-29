@@ -49,7 +49,7 @@ def _discover_posix_memory() -> MemoryInfo:
             available_bytes=page_size * available_pages,
         )
 
-    except (AttributeError, OSError, ValueError):
+    except AttributeError, OSError, ValueError:
         return MemoryInfo(total_bytes=None, available_bytes=None)
 
 
