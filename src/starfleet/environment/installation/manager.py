@@ -122,3 +122,46 @@ def discover_and_refresh_manifest(
         manifest_path,
         detections,
     )
+
+
+def record_installation_outcomes(
+    manifest: InstallationManifest,
+    outcomes,
+) -> InstallationManifest:
+    """Record successful real installations in the manifest."""
+
+    import hashlib
+
+    updated_manifest = manifest
+
+    for outcome in outcomes:
+        if outcome.status != "installed":
+            continue
+
+        if not outcome.install_location:
+            continue
+
+        normalized_location = outcome.install_location.replace("\\", "/").rstrip("/").casefold()
+
+        identity = f"{outcome.component_id.casefold()}:{normalized_location}"
+
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+
+        record = InstallationRecord(
+            installation_id=f"{outcome.component_id}-{digest}",
+            component_id=outcome.component_id,
+            display_name=outcome.component_id.replace("_", " ").title(),
+            version=outcome.version,
+            status="available",
+            managed_by="application",
+            install_location=outcome.install_location,
+            data_location=None,
+            detection_source="installation",
+        )
+
+        updated_manifest = update_installation(
+            updated_manifest,
+            record,
+        )
+
+    return updated_manifest
