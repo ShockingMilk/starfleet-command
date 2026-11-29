@@ -46,6 +46,11 @@ from starfleet.environment.installation.manifest import (
     save_manifest,
     update_installation,
 )
+from starfleet.environment.installation.orchestration import (
+    ProviderRouter,
+    SetupReport,
+    run_setup,
+)
 from starfleet.environment.installation.planning import (
     InstallationPlan,
     InstallationPlanItem,
@@ -56,12 +61,24 @@ from starfleet.environment.installation.providers import (
     InstallationProvider,
     SimulatedInstallationProvider,
 )
+from starfleet.environment.installation.vendor_providers import (
+    create_docker_desktop_provider,
+    create_postgresql_windows_provider,
+    detect_docker_desktop_version,
+)
+from starfleet.environment.installation.windows_provider import (
+    WindowsInstallerConfiguration,
+    WindowsInstallerProvider,
+)
 
 __all__ = [
     "APPROVAL_PHRASE",
     "DEVELOPMENT_DEPENDENCIES",
     "DEPENDENCY_CATEGORIES",
     "DependencySpec",
+    "DownloadRecord",
+    "DownloadResult",
+    "DownloadSpec",
     "InstallationApproval",
     "InstallationExecutionReport",
     "InstallationManifest",
@@ -73,25 +90,30 @@ __all__ = [
     "PackageArtifact",
     "SimulatedInstallationProvider",
     "VerifiedPackage",
+    "WindowsInstallerConfiguration",
+    "WindowsInstallerProvider",
     "approve_installation_plan",
     "create_installation_id",
     "create_installation_plan",
     "discover_and_refresh_manifest",
+    "download_package",
     "execute_installation_plan",
     "fingerprint_plan",
+    "load_download_history",
     "load_manifest",
     "record_installation_outcomes",
     "refresh_installation_manifest",
+    "save_download_record",
     "save_manifest",
     "synchronize_discoveries",
     "update_installation",
     "validate_approval",
-    "verify_package",
-    "DownloadRecord",
-    "DownloadResult",
-    "DownloadSpec",
-    "download_package",
-    "load_download_history",
-    "save_download_record",
     "validate_download_spec",
+    "verify_package",
+    "create_docker_desktop_provider",
+    "create_postgresql_windows_provider",
+    "detect_docker_desktop_version",
+    "ProviderRouter",
+    "SetupReport",
+    "run_setup",
 ]
