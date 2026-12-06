@@ -165,3 +165,149 @@ def test_malformed_json_is_rejected(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="Unable to read"):
         load_manifest(path)
+
+
+def test_schema_1_manifest_is_migrated_and_backed_up(tmp_path) -> None:
+    path = tmp_path / "manifest.json"
+    original = create_record()
+
+    legacy_record = original.__dict__.copy()
+    legacy_record.pop("config_references")
+
+    legacy_data = {
+        "schema_version": 1,
+        "installations": [legacy_record],
+    }
+
+    original_content = json.dumps(legacy_data, indent=2)
+    path.write_text(original_content, encoding="utf-8")
+
+    migrated = load_manifest(path)
+
+    assert migrated.schema_version == 2
+    assert len(migrated.installations) == 1
+    assert migrated.installations[0].config_references == ()
+
+    backup_path = tmp_path / "manifest.json.schema-1.bak"
+    assert backup_path.is_file()
+    assert backup_path.read_text(encoding="utf-8") == original_content
+
+    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 2
+
+
+def test_schema_1_migration_does_not_overwrite_existing_backup(tmp_path) -> None:
+    path = tmp_path / "manifest.json"
+    legacy_record = create_record().__dict__.copy()
+    legacy_record.pop("config_references")
+
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "installations": [legacy_record],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    backup_path = tmp_path / "manifest.json.schema-1.bak"
+    backup_path.write_text("existing backup", encoding="utf-8")
+
+    with pytest.raises(FileExistsError, match="backup already exists"):
+        load_manifest(path)
+
+    assert backup_path.read_text(encoding="utf-8") == "existing backup"
+    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 1
+
+
+def test_schema_1_migration_rejects_unknown_fields(tmp_path) -> None:
+    path = tmp_path / "manifest.json"
+    legacy_record = create_record().__dict__.copy()
+    legacy_record.pop("config_references")
+    legacy_record["unexpected"] = "must not be discarded"
+
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "installations": [legacy_record],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="unknown fields"):
+        load_manifest(path)
+
+    assert not (tmp_path / "manifest.json.schema-1.bak").exists()
+
+
+def test_current_schema_rejects_unknown_record_fields(tmp_path) -> None:
+    path = tmp_path / "manifest.json"
+    record = create_record().__dict__.copy()
+    record["unexpected"] = "must not be discarded"
+
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "installations": [record],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="Unknown installation record fields"):
+        load_manifest(path)
+
+
+def test_manifest_rejects_invalid_optional_field_types() -> None:
+    record = create_record()
+    invalid_record = InstallationRecord(
+        installation_id=record.installation_id,
+        component_id=record.component_id,
+        display_name=record.display_name,
+        version=123,
+        status=record.status,
+        managed_by=record.managed_by,
+        install_location=record.install_location,
+        data_location=record.data_location,
+        detection_source=record.detection_source,
+    )
+
+    with pytest.raises(ValueError, match="version"):
+        update_installation(InstallationManifest(), invalid_record)
+
+
+def test_manifest_rejects_empty_config_references() -> None:
+    record = InstallationRecord(
+        installation_id="docker-primary",
+        component_id="docker",
+        display_name="Docker Desktop",
+        version="5.0.0",
+        status="available",
+        managed_by="external",
+        install_location="C:/Program Files/Docker",
+        data_location=None,
+        detection_source="windows_registry",
+        config_references=("docker_config", ""),
+    )
+
+    with pytest.raises(ValueError, match="config reference"):
+        update_installation(InstallationManifest(), record)
+
+
+def test_manifest_rejects_boolean_schema_version(tmp_path) -> None:
+    path = tmp_path / "manifest.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": True,
+                "installations": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="schema_version"):
+        load_manifest(path)

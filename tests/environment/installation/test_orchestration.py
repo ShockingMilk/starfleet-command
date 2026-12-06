@@ -256,7 +256,10 @@ def test_setup_rejects_missing_provider(
 
     assert report.status == "partially_completed"
     assert report.failed_installations[0].status == "failed"
-    assert "No installation provider" in report.failed_installations[0].message
+    assert (
+        report.failed_installations[0].message
+        == "Installation operation failed (LookupError)."
+    )
 
 
 def test_setup_rejects_missing_package_definition(
@@ -349,3 +352,80 @@ def test_history_records_download_attempts(
     assert report.status == "completed"
     assert history_path.exists()
     assert "packages.example.com" in history_path.read_text(encoding="utf-8")
+
+
+def test_setup_blocks_when_download_volume_is_insufficient(
+    tmp_path,
+    monkeypatch,
+):
+    import os
+
+    application = tmp_path / "application"
+    packages = tmp_path / "packages"
+    application.mkdir()
+    packages.mkdir()
+
+    real_stat = os.stat
+
+    class StatProxy:
+        def __init__(self, result, device_id):
+            self._result = result
+            self.st_dev = device_id
+
+        def __getattr__(self, name):
+            return getattr(self._result, name)
+
+    def fake_stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+
+        try:
+            candidate = Path(path)
+        except TypeError:
+            return result
+
+        if candidate == packages:
+            return StatProxy(result, result.st_dev + 1)
+
+        return result
+
+    monkeypatch.setattr(
+        "starfleet.environment.storage.assessment.os.stat",
+        fake_stat,
+    )
+
+    def fake_disk_usage(path):
+        if Path(path) == packages:
+            return DiskUsage(100_000, 99_999, 1)
+
+        return DiskUsage(100_000, 10_000, 90_000)
+
+    monkeypatch.setattr(
+        "starfleet.environment.storage.assessment.shutil.disk_usage",
+        fake_disk_usage,
+    )
+
+    calls = []
+
+    def downloader(**kwargs):
+        calls.append(kwargs)
+        return create_download_result(packages)
+
+    report = run_setup(
+        dependencies=(create_dependency(),),
+        detections=(),
+        destination=application,
+        package_directory=packages,
+        allowed_hosts={"packages.example.com"},
+        package_specs={"example": create_spec()},
+        providers={"example": SuccessfulProvider()},
+        manifest=InstallationManifest(),
+        approval_confirmation=APPROVAL_PHRASE,
+        safety_reserve_bytes=100,
+        download_service=downloader,
+    )
+
+    assert report.status == "blocked"
+    assert calls == []
+    assert report.execution is None
+    assert not report.plan.storage_sufficient
+    assert not report.plan.download_storage_assessment.sufficient_space

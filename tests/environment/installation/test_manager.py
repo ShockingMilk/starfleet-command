@@ -161,3 +161,62 @@ def test_refresh_preserves_existing_management_settings(tmp_path) -> None:
     assert record.data_location == "D:/Starfleet/PythonData"
     assert record.config_references == ("python_config",)
     assert record.detection_source == "path"
+
+
+def test_discovery_reconciles_installation_record_and_preserves_settings() -> None:
+    from starfleet.environment.installation.manager import (
+        record_installation_outcomes,
+    )
+    from starfleet.environment.installation.providers import InstallationOutcome
+
+    outcome = InstallationOutcome(
+        component_id="python",
+        status="installed",
+        version="3.15.2",
+        install_location="D:/Python",
+        message="Installation completed and was verified.",
+    )
+
+    original = record_installation_outcomes(
+        InstallationManifest(),
+        (outcome,),
+    )
+
+    original_record = original.installations[0]
+
+    configured_record = InstallationRecord(
+        installation_id=original_record.installation_id,
+        component_id=original_record.component_id,
+        display_name=original_record.display_name,
+        version=original_record.version,
+        status=original_record.status,
+        managed_by="application",
+        install_location=original_record.install_location,
+        data_location="D:/Starfleet/PythonData",
+        detection_source=original_record.detection_source,
+        config_references=("python_config",),
+    )
+
+    configured_manifest = InstallationManifest(
+        installations=(configured_record,),
+    )
+
+    detection = create_detection(
+        executable_path="D:/Python/python.exe",
+        install_location="D:/Python",
+    )
+
+    updated = synchronize_discoveries(
+        configured_manifest,
+        (detection,),
+    )
+
+    assert len(updated.installations) == 1
+
+    updated_record = updated.installations[0]
+
+    assert updated_record.installation_id == create_installation_id(detection)
+    assert updated_record.managed_by == "application"
+    assert updated_record.data_location == "D:/Starfleet/PythonData"
+    assert updated_record.config_references == ("python_config",)
+    assert updated_record.detection_source == "path"

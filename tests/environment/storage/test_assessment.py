@@ -1,11 +1,14 @@
 """Tests for storage capacity assessment."""
 
+import os
 import shutil
+from pathlib import Path
 
 import pytest
 
 from starfleet.environment.storage.assessment import (
     assess_storage,
+    assess_storage_requirements,
     format_bytes,
 )
 
@@ -113,3 +116,141 @@ def test_format_bytes(value: int, expected: str) -> None:
 def test_format_bytes_rejects_negative_values() -> None:
     with pytest.raises(ValueError):
         format_bytes(-1)
+
+
+@pytest.mark.parametrize("value", [True, False, 1.5, -1])
+def test_format_bytes_rejects_invalid_values(value):
+    with pytest.raises(ValueError):
+        format_bytes(value)
+
+
+@pytest.mark.parametrize(
+    "required,reserve",
+    [
+        (True, 0),
+        (1.5, 0),
+        (-1, 0),
+        (1, True),
+        (1, 1.5),
+        (1, -1),
+    ],
+)
+def test_assess_storage_rejects_invalid_byte_counts(
+    tmp_path,
+    required,
+    reserve,
+):
+    with pytest.raises(ValueError):
+        assess_storage(
+            target_path=tmp_path,
+            required_bytes=required,
+            safety_reserve_bytes=reserve,
+        )
+
+
+def test_assess_storage_rejects_file_destination(tmp_path):
+    target = tmp_path / "not-a-directory"
+    target.write_text("test", encoding="utf-8")
+
+    with pytest.raises(NotADirectoryError):
+        assess_storage(
+            target_path=target,
+            required_bytes=100,
+            safety_reserve_bytes=0,
+        )
+
+
+def test_storage_requirements_combine_same_filesystem(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+    "starfleet.environment.storage.assessment.shutil.disk_usage",
+    lambda path: mock_disk_usage(
+        total=20_000,
+        used=10_000,
+        free=10_000,
+    ),
+)
+
+    installation = tmp_path / "application"
+    packages = tmp_path / "packages"
+
+    assessments = assess_storage_requirements(
+        requirements=(
+            (installation, 400, "installation"),
+            (packages, 300, "download"),
+        ),
+        safety_reserve_bytes=100,
+    )
+
+    assert assessments["installation"] is assessments["download"]
+    assert assessments["installation"].required_bytes == 700
+    assert assessments["installation"].additional_paths == (
+        str(packages.resolve()),
+    )
+    assert assessments["installation"].purposes == (
+        "installation",
+        "download",
+    )
+
+
+def test_storage_requirements_assess_separate_filesystems(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+    "starfleet.environment.storage.assessment.shutil.disk_usage",
+    lambda path: mock_disk_usage(
+        total=20_000,
+        used=10_000,
+        free=10_000,
+    ),
+)
+
+    installation = tmp_path / "application"
+    packages = tmp_path / "packages"
+    installation.mkdir()
+    packages.mkdir()
+
+    real_stat = os.stat
+
+    class StatProxy:
+        def __init__(self, result, device_id):
+            self._result = result
+            self.st_dev = device_id
+
+        def __getattr__(self, name):
+            return getattr(self._result, name)
+
+    def fake_stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+
+        try:
+            candidate = Path(path)
+        except TypeError:
+            return result
+
+        if candidate == packages:
+            return StatProxy(result, result.st_dev + 1)
+
+        return result
+
+    monkeypatch.setattr(
+        "starfleet.environment.storage.assessment.os.stat",
+        fake_stat,
+    )
+
+    assessments = assess_storage_requirements(
+        requirements=(
+            (installation, 400, "installation"),
+            (packages, 300, "download"),
+        ),
+        safety_reserve_bytes=100,
+    )
+
+    assert assessments["installation"] is not assessments["download"]
+    assert assessments["installation"].required_bytes == 400
+    assert assessments["download"].required_bytes == 300
+    assert assessments["installation"].additional_paths == ()
+    assert assessments["download"].additional_paths == ()

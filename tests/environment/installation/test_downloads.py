@@ -6,6 +6,7 @@ from collections import namedtuple
 
 import pytest
 
+import starfleet.environment.installation.downloads as downloads
 from starfleet.environment.installation.downloads import (
     DownloadSpec,
     download_package,
@@ -14,6 +15,179 @@ from starfleet.environment.installation.downloads import (
 
 DiskUsage = namedtuple("DiskUsage", ("total", "used", "free"))
 
+
+@pytest.mark.parametrize(
+    "timeout",
+    [True, False, 0, -1, float("nan"), float("inf"), float("-inf")],
+)
+def test_download_rejects_invalid_timeout_values(
+    tmp_path,
+    timeout,
+):
+    with pytest.raises(ValueError, match="timeout"):
+        download_package(
+            create_spec(),
+            tmp_path,
+            {"packages.example.com"},
+            timeout=timeout,
+        )
+
+
+@pytest.mark.parametrize("chunk_size", [True, False, 0, -1, 1.5])
+def test_download_rejects_invalid_chunk_sizes(
+    tmp_path,
+    chunk_size,
+):
+    with pytest.raises(ValueError, match="chunk size"):
+        download_package(
+            create_spec(),
+            tmp_path,
+            {"packages.example.com"},
+            chunk_size=chunk_size,
+        )
+
+
+@pytest.mark.parametrize(
+    "allowed_hosts",
+    [
+        "packages.example.com",
+        [],
+        {"", "packages.example.com"},
+        {"https://packages.example.com/path"},
+        {"packages.example.com:8443"},
+    ],
+)
+def test_download_rejects_invalid_host_allowlists(allowed_hosts):
+    with pytest.raises((TypeError, ValueError)):
+        validate_download_spec(create_spec(), allowed_hosts)
+
+
+def test_download_rejects_non_path_destination(tmp_path):
+    with pytest.raises(TypeError, match="Path"):
+        download_package(
+            create_spec(),
+            str(tmp_path),
+            {"packages.example.com"},
+        )
+
+
+@pytest.mark.parametrize(
+    "response_url",
+    [
+        "http://packages.example.com/example.bin",
+        "https://packages.example.com:8443/example.bin",
+        "https://user:password@packages.example.com/example.bin",
+        "https://evil.example.com/example.bin",
+        "https://packages.example.com/example.bin#fragment",
+    ],
+)
+def test_download_rejects_unsafe_final_response_url(
+    tmp_path,
+    monkeypatch,
+    response_url,
+):
+    allow_storage(tmp_path, monkeypatch)
+
+    content = b"test package"
+
+    class Response:
+        headers = {"Content-Length": str(len(content))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def geturl(self):
+            return response_url
+
+        def read(self, size):
+            nonlocal content
+            result = content[:size]
+            content = content[size:]
+            return result
+
+    class Opener:
+        def open(self, request, timeout):
+            return Response()
+
+    with pytest.raises(ValueError):
+        download_package(
+            create_spec(),
+            tmp_path,
+            {"packages.example.com"},
+            opener=Opener(),
+            safety_reserve_bytes=0,
+        )
+
+    assert list(tmp_path.glob(".starfleet-download-*.tmp")) == []
+    assert not (tmp_path / "example.bin").exists()
+
+
+def test_download_removes_promoted_file_if_final_verification_fails(
+    tmp_path,
+    monkeypatch,
+):
+    allow_storage(tmp_path, monkeypatch)
+
+    original_verify = downloads.verify_package
+    verification_calls = 0
+
+    def fail_final_verification(artifact):
+        nonlocal verification_calls
+        verification_calls += 1
+
+        if verification_calls == 2:
+            raise ValueError("Simulated final verification failure.")
+
+        return original_verify(artifact)
+
+    monkeypatch.setattr(
+        downloads,
+        "verify_package",
+        fail_final_verification,
+    )
+
+    content = b"test package"
+
+    class Response:
+        headers = {"Content-Length": str(len(content))}
+
+        def __init__(self):
+            self.remaining = content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def geturl(self):
+            return "https://packages.example.com/example.bin"
+
+        def read(self, size):
+            result = self.remaining[:size]
+            self.remaining = self.remaining[size:]
+            return result
+
+    class Opener:
+        def open(self, request, timeout):
+            return Response()
+
+    spec = create_spec(content)
+
+    with pytest.raises(ValueError, match="final verification"):
+        downloads.download_package(
+            spec=spec,
+            destination=tmp_path / "packages",
+            allowed_hosts={"packages.example.com"},
+            safety_reserve_bytes=0,
+            opener=Opener(),
+        )
+
+    assert not (tmp_path / "packages" / "example.bin").exists()
+    assert not list((tmp_path / "packages").glob(".starfleet-download-*.tmp"))
 
 class FakeResponse:
     """Small response object for download tests."""
@@ -80,13 +254,22 @@ def create_spec(
     return DownloadSpec(**values)
 
 
-def allow_storage(tmp_path, monkeypatch) -> None:
-    """Mock an adequate storage assessment."""
+def allow_storage(tmp_path, monkeypatch):
+    """Provide enough mocked storage for download safety checks."""
+
+    total_bytes = 10 * 1024 * 1024 * 1024
+    used_bytes = 1 * 1024 * 1024 * 1024
+    free_bytes = total_bytes - used_bytes
 
     monkeypatch.setattr(
         "starfleet.environment.storage.assessment.shutil.disk_usage",
-        lambda path: DiskUsage(100_000, 10_000, 90_000),
+        lambda path: DiskUsage(
+            total_bytes,
+            used_bytes,
+            free_bytes,
+        ),
     )
+
 
 
 def test_valid_package_downloads_and_verifies(

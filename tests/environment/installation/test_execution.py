@@ -2,6 +2,7 @@
 
 import hashlib
 from collections import namedtuple
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +10,10 @@ from starfleet.environment.installation.approval import (
     APPROVAL_PHRASE,
     approve_installation_plan,
 )
-from starfleet.environment.installation.artifacts import PackageArtifact
+from starfleet.environment.installation.artifacts import (
+    PackageArtifact,
+    VerifiedPackage,
+)
 from starfleet.environment.installation.dependencies import DependencySpec
 from starfleet.environment.installation.execution import (
     execute_installation_plan,
@@ -23,6 +27,7 @@ from starfleet.environment.installation.planning import (
 )
 from starfleet.environment.installation.providers import (
     InstallationOutcome,
+    InstallationProvider,
     SimulatedInstallationProvider,
 )
 
@@ -175,7 +180,7 @@ def test_wrong_component_package_is_rejected(
     )
 
     assert report.results[0].status == "failed"
-    assert "does not match" in report.results[0].message
+    assert report.results[0].message == "Installation operation failed (ValueError)."
 
 
 def test_simulated_result_does_not_update_manifest(
@@ -235,3 +240,160 @@ def test_failed_result_does_not_update_manifest() -> None:
     )
 
     assert manifest.installations == ()
+
+
+class StubInstallationProvider(InstallationProvider):
+    """Provider that returns a controlled result for regression testing."""
+
+    def __init__(self, outcome: InstallationOutcome) -> None:
+        self.outcome = outcome
+
+    def install(
+        self,
+        item,
+        package: VerifiedPackage,
+        destination: Path,
+    ) -> InstallationOutcome:
+        return self.outcome
+
+
+def execute_with_stub_provider(
+    tmp_path,
+    monkeypatch,
+    outcome: InstallationOutcome,
+):
+    """Execute a plan using a provider with a predetermined outcome."""
+
+    plan = create_plan(tmp_path, monkeypatch)
+    approval = approve_installation_plan(plan, APPROVAL_PHRASE)
+
+    provider = StubInstallationProvider(outcome)
+
+    return execute_installation_plan(
+        plan=plan,
+        approval=approval,
+        provider=provider,
+        artifacts={"example": create_package(tmp_path)},
+    )
+
+
+def test_provider_cannot_claim_installation_is_already_satisfied(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    outcome = InstallationOutcome(
+        component_id="example",
+        status="already_satisfied",
+        version="1.0",
+        install_location="D:/Starfleet/example",
+        message="Already installed.",
+    )
+
+    report = execute_with_stub_provider(
+        tmp_path,
+        monkeypatch,
+        outcome,
+    )
+
+    assert report.executed is True
+    assert report.results[0].status == "failed"
+    assert "ValueError" in report.results[0].message
+
+
+def test_simulated_provider_must_return_version(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    outcome = InstallationOutcome(
+        component_id="example",
+        status="simulated",
+        version=None,
+        install_location="D:/Starfleet/example",
+        message="Simulation completed.",
+    )
+
+    report = execute_with_stub_provider(
+        tmp_path,
+        monkeypatch,
+        outcome,
+    )
+
+    assert report.results[0].status == "failed"
+    assert "ValueError" in report.results[0].message
+
+
+def test_provider_cannot_return_mismatched_component(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    outcome = InstallationOutcome(
+        component_id="different",
+        status="installed",
+        version="1.0",
+        install_location="D:/Starfleet/different",
+        message="Installation completed.",
+    )
+
+    report = execute_with_stub_provider(
+        tmp_path,
+        monkeypatch,
+        outcome,
+    )
+
+    assert report.results[0].status == "failed"
+    assert "ValueError" in report.results[0].message
+
+
+def test_provider_cannot_report_success_with_invalid_version(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    outcome = InstallationOutcome(
+        component_id="example",
+        status="installed",
+        version="0.9",
+        install_location="D:/Starfleet/example",
+        message="Installation completed.",
+    )
+
+    report = execute_with_stub_provider(
+        tmp_path,
+        monkeypatch,
+        outcome,
+    )
+
+    assert report.results[0].status == "failed"
+    assert "ValueError" in report.results[0].message
+
+
+def test_provider_failure_message_is_sanitized(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    sensitive_message = (
+        "Installer failed. "
+        "Command: installer.exe --token=secret-value"
+    )
+
+    outcome = InstallationOutcome(
+        component_id="example",
+        status="failed",
+        version=None,
+        install_location=None,
+        message=sensitive_message,
+    )
+
+    report = execute_with_stub_provider(
+        tmp_path,
+        monkeypatch,
+        outcome,
+    )
+
+    result = report.results[0]
+
+    assert result.status == "failed"
+    assert result.message == (
+        "Installation provider reported an unsuccessful result."
+    )
+    assert "secret-value" not in result.message
+    assert "installer.exe" not in result.message

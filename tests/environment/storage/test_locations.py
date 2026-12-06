@@ -1,6 +1,67 @@
 """Tests for storage location configuration."""
 
+from pathlib import Path
+
+import pytest
+
 from starfleet.environment.storage.locations import StorageLocations
+
+
+def test_storage_locations_reject_path_outside_root(tmp_path):
+    root = tmp_path / "application"
+    outside = tmp_path / "outside"
+
+    with pytest.raises(ValueError, match="inside"):
+        StorageLocations(
+            root=root,
+            application_data=outside,
+            database=root / "database",
+            assets=root / "assets",
+            backups=root / "backups",
+            cache=root / "cache",
+            logs=root / "logs",
+        )
+
+
+def test_storage_locations_reject_overlapping_children(tmp_path):
+    root = tmp_path / "application"
+    data = root / "data"
+
+    with pytest.raises(ValueError, match="overlap"):
+        StorageLocations(
+            root=root,
+            application_data=data,
+            database=data / "database",
+            assets=root / "assets",
+            backups=root / "backups",
+            cache=root / "cache",
+            logs=root / "logs",
+        )
+
+
+def test_storage_locations_reject_duplicate_children(tmp_path):
+    root = tmp_path / "application"
+    shared = root / "shared"
+
+    with pytest.raises(ValueError, match="overlap"):
+        StorageLocations(
+            root=root,
+            application_data=shared,
+            database=shared,
+            assets=root / "assets",
+            backups=root / "backups",
+            cache=root / "cache",
+            logs=root / "logs",
+        )
+
+
+def test_storage_locations_normalize_relative_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    locations = StorageLocations.from_root(Path("starfleet-data"))
+
+    assert locations.root.is_absolute()
+    assert locations.application_data == locations.root / "data"
 
 
 def test_storage_locations_use_configured_root(tmp_path) -> None:

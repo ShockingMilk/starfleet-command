@@ -15,6 +15,7 @@ from starfleet.environment.installation.manifest import (
     save_manifest,
     update_installation,
 )
+from starfleet.environment.installation.providers import InstallationOutcome
 
 
 def _normalize_location(value: str) -> str:
@@ -23,20 +24,53 @@ def _normalize_location(value: str) -> str:
     return value.strip().replace("\\", "/").rstrip("/").casefold()
 
 
+def _installation_id(component_id: str, identity: str) -> str:
+    """Build a stable ID from a component and normalized identity."""
+
+    normalized_identity = _normalize_location(identity)
+    identifier_source = f"{component_id.casefold()}:{normalized_identity}"
+    digest = hashlib.sha256(identifier_source.encode("utf-8")).hexdigest()[:20]
+
+    return f"{component_id}-{digest}"
+
+
 def create_installation_id(
     detection: SoftwareDetection,
 ) -> str:
-    """Create a stable identifier for a specific installation."""
+    """Create a stable identifier for a specific discovered installation."""
 
     identity = detection.executable_path or detection.install_location or detection.detection_source
 
-    normalized_identity = _normalize_location(identity)
+    return _installation_id(detection.component_id, identity)
 
-    identifier_source = f"{detection.component_id.casefold()}:{normalized_identity}"
 
-    digest = hashlib.sha256(identifier_source.encode("utf-8")).hexdigest()[:20]
+def _find_existing_record(
+    manifest: InstallationManifest,
+    detection: SoftwareDetection,
+) -> InstallationRecord | None:
+    """Find an existing record by ID or component and installation location."""
 
-    return f"{detection.component_id}-{digest}"
+    installation_id = create_installation_id(detection)
+
+    for record in manifest.installations:
+        if record.installation_id == installation_id:
+            return record
+
+    if not detection.install_location:
+        return None
+
+    target_location = _normalize_location(detection.install_location)
+
+    matches = [
+        record
+        for record in manifest.installations
+        if record.component_id.casefold() == detection.component_id.casefold()
+        and record.install_location
+        and _normalize_location(record.install_location) == target_location
+    ]
+
+    # Only use location matching when it identifies one unambiguous record.
+    return matches[0] if len(matches) == 1 else None
 
 
 def _to_installation_record(
@@ -63,7 +97,7 @@ def synchronize_discoveries(
     manifest: InstallationManifest,
     detections: Iterable[SoftwareDetection],
 ) -> InstallationManifest:
-    """Merge discovery results into a manifest without deleting old records.
+    """Merge discovery results without deleting unrelated manifest records.
 
     Software reported as not_detected is ignored. Existing records that
     are not present in the current discovery results are preserved.
@@ -71,24 +105,26 @@ def synchronize_discoveries(
 
     updated_manifest = manifest
 
-    existing_by_id = {record.installation_id: record for record in manifest.installations}
-
     for detection in detections:
         if detection.status == "not_detected":
             continue
 
-        installation_id = create_installation_id(detection)
-        existing = existing_by_id.get(installation_id)
+        existing = _find_existing_record(updated_manifest, detection)
+        record = _to_installation_record(detection, existing=existing)
 
-        record = _to_installation_record(
-            detection,
-            existing=existing,
-        )
+        if existing is not None and existing.installation_id != record.installation_id:
+            # Replace the old identity with the discovery identity while
+            # preserving the existing management settings.
+            updated_manifest = InstallationManifest(
+                schema_version=updated_manifest.schema_version,
+                installations=tuple(
+                    item
+                    for item in updated_manifest.installations
+                    if item.installation_id != existing.installation_id
+                ),
+            )
 
-        updated_manifest = update_installation(
-            updated_manifest,
-            record,
-        )
+        updated_manifest = update_installation(updated_manifest, record)
 
     return updated_manifest
 
@@ -126,11 +162,9 @@ def discover_and_refresh_manifest(
 
 def record_installation_outcomes(
     manifest: InstallationManifest,
-    outcomes,
+    outcomes: Iterable[InstallationOutcome],
 ) -> InstallationManifest:
     """Record successful real installations in the manifest."""
-
-    import hashlib
 
     updated_manifest = manifest
 
@@ -141,14 +175,13 @@ def record_installation_outcomes(
         if not outcome.install_location:
             continue
 
-        normalized_location = outcome.install_location.replace("\\", "/").rstrip("/").casefold()
-
-        identity = f"{outcome.component_id.casefold()}:{normalized_location}"
-
-        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+        installation_id = _installation_id(
+            outcome.component_id,
+            outcome.install_location,
+        )
 
         record = InstallationRecord(
-            installation_id=f"{outcome.component_id}-{digest}",
+            installation_id=installation_id,
             component_id=outcome.component_id,
             display_name=outcome.component_id.replace("_", " ").title(),
             version=outcome.version,

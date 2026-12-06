@@ -1,5 +1,6 @@
 """Tests for the Windows executable installer provider."""
 
+import hashlib
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,17 +57,22 @@ def create_item(
     )
 
 
-def create_package(tmp_path: Path) -> VerifiedPackage:
-    """Create a verified package record for testing."""
+def create_package(
+    tmp_path,
+    component_id: str = "example",
+) -> VerifiedPackage:
+    """Create a test package with matching integrity metadata."""
 
-    installer = tmp_path / "installer.exe"
-    installer.write_bytes(b"test installer")
+
+    package_path = tmp_path / "installer.exe"
+    package_content = b"test installer"
+    package_path.write_bytes(package_content)
 
     return VerifiedPackage(
-        component_id="example",
-        path=installer,
-        sha256="a" * 64,
-        size_bytes=14,
+        component_id=component_id,
+        path=package_path.resolve(),
+        sha256=hashlib.sha256(package_content).hexdigest(),
+        size_bytes=len(package_content),
     )
 
 

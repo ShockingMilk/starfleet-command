@@ -1,6 +1,7 @@
 """Tests for installation planning and preflight checks."""
 
 from collections import namedtuple
+from pathlib import Path
 
 import pytest
 
@@ -298,3 +299,92 @@ def test_unparseable_version_requires_review(
 
     assert plan.items[0].status == "review_required"
     assert plan.ready_for_approval is False
+
+
+
+def test_plan_exposes_combined_storage_assessment_for_shared_filesystem(
+    tmp_path,
+    monkeypatch,
+):
+    mock_disk_usage(monkeypatch, free_bytes=10_000)
+
+    installation = tmp_path / "application"
+    packages = tmp_path / "packages"
+
+    plan = create_installation_plan(
+        dependencies=(
+            create_dependency(
+                download_bytes=300,
+                install_bytes=400,
+            ),
+        ),
+        detections=(),
+        destination=installation,
+        package_directory=packages,
+        safety_reserve_bytes=100,
+    )
+
+    assert plan.storage_assessment is plan.download_storage_assessment
+    assert plan.storage_assessment.required_bytes == 700
+    assert str(packages.resolve()) in plan.storage_assessment.additional_paths
+    assert plan.storage_sufficient
+
+
+def test_plan_uses_separate_assessments_for_separate_filesystems(
+    tmp_path,
+    monkeypatch,
+):
+    mock_disk_usage(monkeypatch, free_bytes=10_000)
+
+    installation = tmp_path / "application"
+    packages = tmp_path / "packages"
+    installation.mkdir()
+    packages.mkdir()
+
+    import os
+
+    real_stat = os.stat
+
+    class StatProxy:
+        def __init__(self, result, device_id):
+            self._result = result
+            self.st_dev = device_id
+
+        def __getattr__(self, name):
+            return getattr(self._result, name)
+
+    def fake_stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+
+        try:
+            candidate = Path(path)
+        except TypeError:
+            return result
+
+        if candidate == packages:
+            return StatProxy(result, result.st_dev + 1)
+
+        return result
+
+    monkeypatch.setattr(
+        "starfleet.environment.storage.assessment.os.stat",
+        fake_stat,
+    )
+
+    plan = create_installation_plan(
+        dependencies=(
+            create_dependency(
+                download_bytes=300,
+                install_bytes=400,
+            ),
+        ),
+        detections=(),
+        destination=installation,
+        package_directory=packages,
+        safety_reserve_bytes=100,
+    )
+
+    assert plan.storage_assessment is not plan.download_storage_assessment
+    assert plan.storage_assessment.required_bytes == 400
+    assert plan.download_storage_assessment.required_bytes == 300
+    assert plan.storage_sufficient

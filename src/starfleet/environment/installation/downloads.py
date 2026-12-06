@@ -1,6 +1,7 @@
 """Safe acquisition and verification of installation packages."""
 
 import hashlib
+import math
 import os
 import re
 import ssl
@@ -16,7 +17,10 @@ from starfleet.environment.installation.artifacts import (
     VerifiedPackage,
     verify_package,
 )
-from starfleet.environment.storage.assessment import assess_storage
+from starfleet.environment.storage.assessment import (
+    DEFAULT_SAFETY_RESERVE_BYTES,
+    assess_storage,
+)
 
 DEFAULT_MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30
@@ -80,41 +84,55 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def validate_download_spec(
-    spec: DownloadSpec,
+def _normalize_allowed_hosts(
     allowed_hosts: set[str] | frozenset[str],
-) -> str:
-    """Validate package metadata and return its normalized source host."""
+) -> set[str]:
+    """Validate and normalize the configured host allowlist."""
 
-    if not spec.component_id.strip():
-        raise ValueError("Package component_id cannot be empty.")
+    if not isinstance(allowed_hosts, (set, frozenset)):
+        raise TypeError("Allowed download hosts must be a set or frozenset.")
 
-    if not spec.filename.strip():
-        raise ValueError("Package filename cannot be empty.")
+    normalized: set[str] = set()
 
-    if Path(spec.filename).name != spec.filename:
-        raise ValueError("Package filename must not contain a directory path.")
+    for allowed_host in allowed_hosts:
+        if not isinstance(allowed_host, str) or not allowed_host.strip():
+            raise ValueError("Allowed download hosts must be nonempty strings.")
 
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", spec.filename):
-        raise ValueError("Package filename contains unsupported characters.")
+        candidate = allowed_host.strip()
 
-    if spec.expected_size_bytes is not None and spec.expected_size_bytes < 0:
-        raise ValueError("Expected package size cannot be negative.")
+        if any(character in candidate for character in "/?#@"):
+            raise ValueError("Allowed download hosts must contain hostnames only.")
 
-    if spec.max_size_bytes <= 0:
-        raise ValueError("Maximum download size must be greater than zero.")
+        parsed = urllib.parse.urlsplit(f"//{candidate}")
 
-    if spec.expected_size_bytes is not None and spec.expected_size_bytes > spec.max_size_bytes:
-        raise ValueError("Expected package size exceeds the configured maximum.")
+        if (
+            not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.port is not None
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("An allowed download host is malformed.")
 
-    expected_hash = spec.expected_sha256.strip().lower()
+        normalized.add(parsed.hostname.casefold().rstrip("."))
 
-    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
-        raise ValueError("Expected SHA-256 checksum is invalid.")
+    if not normalized:
+        raise ValueError("At least one allowed download host is required.")
 
-    parsed = urllib.parse.urlsplit(spec.url)
+    return normalized
 
-    if parsed.scheme.lower() != "https":
+
+def _validate_https_url(url: str) -> tuple[str, urllib.parse.SplitResult]:
+    """Validate a standard-port HTTPS URL and return its normalized host."""
+
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Download URL must be a nonempty string.")
+
+    parsed = urllib.parse.urlsplit(url)
+
+    if parsed.scheme.casefold() != "https":
         raise ValueError("Installation packages must use HTTPS.")
 
     if not parsed.hostname:
@@ -123,22 +141,79 @@ def validate_download_spec(
     if parsed.username or parsed.password:
         raise ValueError("Download URLs must not contain embedded credentials.")
 
-    if parsed.port not in (None, 443):
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("Download URL contains an invalid port.") from error
+
+    if port not in (None, 443):
         raise ValueError("Download URL must use the standard HTTPS port.")
 
     if parsed.fragment:
         raise ValueError("Download URL must not contain a fragment.")
 
-    host = parsed.hostname.casefold().rstrip(".")
+    return parsed.hostname.casefold().rstrip("."), parsed
 
-    normalized_allowed_hosts = {
-        allowed_host.casefold().rstrip(".") for allowed_host in allowed_hosts
-    }
 
-    if host not in normalized_allowed_hosts:
-        raise ValueError(f"Download host is not approved: {host}")
+def validate_download_spec(
+    spec: DownloadSpec,
+    allowed_hosts: set[str] | frozenset[str],
+) -> str:
+    """Validate package metadata and return its normalized source host."""
 
-    return host
+    if not isinstance(spec, DownloadSpec):
+        raise TypeError("Package specification must be a DownloadSpec.")
+
+    if not isinstance(spec.component_id, str) or not spec.component_id.strip():
+        raise ValueError("Package component_id cannot be empty.")
+
+    if not isinstance(spec.filename, str) or not spec.filename.strip():
+        raise ValueError("Package filename cannot be empty.")
+
+    if Path(spec.filename).name != spec.filename:
+        raise ValueError("Package filename must not contain a directory path.")
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", spec.filename):
+        raise ValueError("Package filename contains unsupported characters.")
+
+    if (
+        spec.expected_size_bytes is not None
+        and (
+            isinstance(spec.expected_size_bytes, bool)
+            or not isinstance(spec.expected_size_bytes, int)
+            or spec.expected_size_bytes < 0
+        )
+    ):
+        raise ValueError("Expected package size must be a nonnegative integer.")
+
+    if (
+        isinstance(spec.max_size_bytes, bool)
+        or not isinstance(spec.max_size_bytes, int)
+        or spec.max_size_bytes <= 0
+    ):
+        raise ValueError("Maximum download size must be a positive integer.")
+
+    if (
+        spec.expected_size_bytes is not None
+        and spec.expected_size_bytes > spec.max_size_bytes
+    ):
+        raise ValueError("Expected package size exceeds the configured maximum.")
+
+    if not isinstance(spec.expected_sha256, str):
+        raise ValueError("Expected SHA-256 checksum is invalid.")
+
+    expected_hash = spec.expected_sha256.strip().lower()
+
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+        raise ValueError("Expected SHA-256 checksum is invalid.")
+
+    source_host, _ = _validate_https_url(spec.url)
+    normalized_allowed_hosts = _normalize_allowed_hosts(allowed_hosts)
+
+    if source_host not in normalized_allowed_hosts:
+        raise ValueError(f"Download host is not approved: {source_host}")
+
+    return source_host
 
 
 def _create_default_opener() -> DownloadOpener:
@@ -152,6 +227,36 @@ def _create_default_opener() -> DownloadOpener:
     )
 
 
+def _file_identity(path: Path) -> tuple[int, int]:
+    """Return the device and inode identity of a regular file."""
+
+    file_stat = path.stat()
+
+    if not os.path.isfile(path):
+        raise OSError("Promoted package is not a regular file.")
+
+    return file_stat.st_dev, file_stat.st_ino
+
+
+def _remove_if_same_file(
+    path: Path,
+    expected_identity: tuple[int, int] | None,
+) -> None:
+    """Remove a path only if it still refers to the file created here."""
+
+    if expected_identity is None:
+        return
+
+    try:
+        if _file_identity(path) == expected_identity:
+            path.unlink(missing_ok=True)
+    except FileNotFoundError:
+        return
+    except OSError:
+        # Cleanup must not hide the original download or verification error.
+        return
+
+
 def download_package(
     spec: DownloadSpec,
     destination: Path,
@@ -159,27 +264,49 @@ def download_package(
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    safety_reserve_bytes: int = DEFAULT_SAFETY_RESERVE_BYTES,
     opener: DownloadOpener | None = None,
 ) -> DownloadResult:
     """Download, verify, and atomically promote one installation package."""
 
-    if timeout <= 0:
-        raise ValueError("Download timeout must be greater than zero.")
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError("Download timeout must be a finite number greater than zero.")
 
-    if chunk_size <= 0:
-        raise ValueError("Download chunk size must be greater than zero.")
+    if (
+        isinstance(chunk_size, bool)
+        or not isinstance(chunk_size, int)
+        or chunk_size <= 0
+    ):
+        raise ValueError("Download chunk size must be a positive integer.")
+
+    if (
+        isinstance(safety_reserve_bytes, bool)
+        or not isinstance(safety_reserve_bytes, int)
+        or safety_reserve_bytes < 0
+    ):
+        raise ValueError("Safety reserve must be a nonnegative integer.")
+
+    if not isinstance(destination, Path):
+        raise TypeError("Download destination must be a Path.")
 
     source_host = validate_download_spec(spec, allowed_hosts)
-    destination = Path(destination).expanduser()
+    destination = destination.expanduser().resolve(strict=False)
 
     required_bytes = (
-        spec.expected_size_bytes if spec.expected_size_bytes is not None else spec.max_size_bytes
+        spec.expected_size_bytes
+        if spec.expected_size_bytes is not None
+        else spec.max_size_bytes
     )
 
     storage = assess_storage(
         target_path=destination,
         required_bytes=required_bytes,
-        safety_reserve_bytes=0,
+        safety_reserve_bytes=safety_reserve_bytes,
     )
 
     if not storage.sufficient_space:
@@ -188,10 +315,20 @@ def download_package(
             "Choose another destination or free up space."
         )
 
+    destination.mkdir(parents=True, exist_ok=True)
+    destination = destination.resolve(strict=True)
+
+    if not destination.is_dir():
+        raise NotADirectoryError(
+            f"Download destination is not a directory: {destination}"
+        )
+
     target_path = destination / spec.filename
 
-    if target_path.exists():
-        raise FileExistsError(f"Refusing to overwrite an existing package: {target_path}")
+    if target_path.exists() or target_path.is_symlink():
+        raise FileExistsError(
+            f"Refusing to overwrite an existing package: {target_path}"
+        )
 
     request = urllib.request.Request(
         spec.url,
@@ -203,10 +340,8 @@ def download_package(
     )
 
     active_opener = opener or _create_default_opener()
-
-    destination.mkdir(parents=True, exist_ok=True)
-
     temporary_path: Path | None = None
+    promoted_identity: tuple[int, int] | None = None
 
     try:
         with tempfile.NamedTemporaryFile(
@@ -218,29 +353,29 @@ def download_package(
         ) as temporary_file:
             temporary_path = Path(temporary_file.name)
 
-            with active_opener.open(request, timeout=timeout) as response:
+            with active_opener.open(request, timeout=float(timeout)) as response:
                 response_url = response.geturl()
-                response_host = urllib.parse.urlsplit(response_url).hostname
+                response_host, _ = _validate_https_url(response_url)
 
-                if (
-                    not response_url.startswith("https://")
-                    or not response_host
-                    or response_host.casefold().rstrip(".") != source_host
-                ):
-                    raise ValueError("Download response came from an unexpected source.")
+                if response_host != source_host:
+                    raise ValueError(
+                        "Download response came from an unexpected source."
+                    )
 
                 content_length = response.headers.get("Content-Length")
 
                 if content_length is not None:
                     try:
                         declared_size = int(content_length)
-                    except ValueError as error:
+                    except (TypeError, ValueError) as error:
                         raise ValueError(
                             "Download server returned an invalid content length."
                         ) from error
 
                     if declared_size < 0 or declared_size > spec.max_size_bytes:
-                        raise ValueError("Download exceeds the configured size limit.")
+                        raise ValueError(
+                            "Download exceeds the configured size limit."
+                        )
 
                     if (
                         spec.expected_size_bytes is not None
@@ -255,21 +390,35 @@ def download_package(
                 actual_size = 0
 
                 while chunk := response.read(chunk_size):
+                    if not isinstance(chunk, bytes):
+                        raise ValueError(
+                            "Download server returned an invalid data chunk."
+                        )
+
                     actual_size += len(chunk)
 
                     if actual_size > spec.max_size_bytes:
-                        raise ValueError("Download exceeded the configured size limit.")
+                        raise ValueError(
+                            "Download exceeded the configured size limit."
+                        )
 
                     temporary_file.write(chunk)
                     digest.update(chunk)
 
-        if spec.expected_size_bytes is not None and actual_size != spec.expected_size_bytes:
-            raise ValueError("Downloaded package size does not match the expected size.")
+        if (
+            spec.expected_size_bytes is not None
+            and actual_size != spec.expected_size_bytes
+        ):
+            raise ValueError(
+                "Downloaded package size does not match the expected size."
+            )
 
         actual_hash = digest.hexdigest()
 
         if actual_hash != spec.expected_sha256.strip().lower():
-            raise ValueError("Downloaded package SHA-256 checksum does not match.")
+            raise ValueError(
+                "Downloaded package SHA-256 checksum does not match."
+            )
 
         artifact = PackageArtifact(
             component_id=spec.component_id,
@@ -280,9 +429,15 @@ def download_package(
 
         verify_package(artifact)
 
-        # The temporary file and final destination are on the same filesystem.
-        # os.replace provides an atomic promotion.
-        os.replace(temporary_path, target_path)
+        # Capture the temporary file identity before promotion. If final
+        # verification fails, cleanup only removes this exact promoted file.
+        promoted_identity = _file_identity(temporary_path)
+
+        # Hard-link creation is atomic and fails if the target already exists.
+        # It does not silently replace another process's package.
+        os.link(temporary_path, target_path)
+
+        temporary_path.unlink()
         temporary_path = None
 
         final_artifact = PackageArtifact(
@@ -314,4 +469,6 @@ def download_package(
     except Exception:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+
+        _remove_if_same_file(target_path, promoted_identity)
         raise
